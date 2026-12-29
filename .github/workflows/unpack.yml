@@ -1,0 +1,41 @@
+name: Unpack zip
+on:
+  push:
+    paths: ['easemyprints-print-agent-oss.zip']
+permissions:
+  contents: write
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack contents
+        run: |
+          python3 - <<'PY'
+          import zipfile, os, shutil
+          z = zipfile.ZipFile('easemyprints-print-agent-oss.zip')
+          for n in z.namelist():
+              p = os.path.normpath(n)
+              if p.startswith('..') or os.path.isabs(p):
+                  raise SystemExit('unsafe path: ' + n)
+          os.makedirs('_unpack_tmp', exist_ok=True)
+          z.extractall('_unpack_tmp')
+          entries = [e for e in os.listdir('_unpack_tmp') if e != '__MACOSX']
+          src = '_unpack_tmp'
+          if len(entries) == 1 and os.path.isdir(os.path.join(src, entries[0])):
+              src = os.path.join(src, entries[0])
+          for e in os.listdir(src):
+              dest = e
+              s = os.path.join(src, e)
+              if os.path.isdir(s):
+                  shutil.copytree(s, dest, dirs_exist_ok=True)
+              else:
+                  shutil.copy2(s, dest)
+          shutil.rmtree('_unpack_tmp')
+          PY
+          rm easemyprints-print-agent-oss.zip
+          git config user.name "easemyprints"
+          git config user.email "cartoonmeone@gmail.com"
+          git add -A
+          git commit -m "Upload easemyprints-print-agent contents"
+          git push
