@@ -1,5 +1,6 @@
 name: Unpack zip
 on:
+  workflow_dispatch:
   push:
     paths: ['easemyprints-print-agent-oss.zip']
 permissions:
@@ -25,17 +26,23 @@ jobs:
           if len(entries) == 1 and os.path.isdir(os.path.join(src, entries[0])):
               src = os.path.join(src, entries[0])
           for e in os.listdir(src):
-              dest = e
               s = os.path.join(src, e)
               if os.path.isdir(s):
-                  shutil.copytree(s, dest, dirs_exist_ok=True)
+                  shutil.copytree(s, e, dirs_exist_ok=True)
               else:
-                  shutil.copy2(s, dest)
+                  shutil.copy2(s, e)
           shutil.rmtree('_unpack_tmp')
           PY
+          for f in .github/workflows/*.yml .github/workflows/*.yaml; do
+            [ -e "$f" ] || continue
+            [ "$(basename "$f")" = "unpack.yml" ] && continue
+            mv "$f" "$(basename "$f").pending"
+            echo "Stashed workflow file: $f"
+          done
           rm easemyprints-print-agent-oss.zip
           git config user.name "easemyprints"
           git config user.email "cartoonmeone@gmail.com"
           git add -A
+          git status --short
           git commit -m "Upload easemyprints-print-agent contents"
           git push
