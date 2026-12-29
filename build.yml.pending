@@ -1,0 +1,138 @@
+name: Build Print Agent
+
+# Builds the EaseMyPrints Print Agent + installer on a GitHub-hosted
+# Windows runner. When SignPath is configured (repo variable
+# SIGNPATH_ORGANIZATION_ID set), the agent exe is signed first, then the
+# installer embedding the signed agent is built and signed. Signing
+# requests require manual approval by the approver in SignPath
+# (see CODE_SIGNING_POLICY.md). Without SignPath variables the workflow
+# still builds and uploads unsigned artifacts, so CI stays green before
+# approval.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+
+      - name: Read agent version
+        id: version
+        shell: pwsh
+        run: |
+          $line = Select-String -Path internal/core/contract.go -Pattern 'Version\s*=\s*"([0-9.]+)"' | Select-Object -First 1
+          $v = $line.Matches[0].Groups[1].Value
+          if (-not $v) { throw 'Version not found in contract.go' }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "Agent version $v"
+
+      - name: Generate Windows resources (icon + version info)
+        shell: pwsh
+        run: |
+          $v = '${{ steps.version.outputs.version }}'
+          go run scripts/make_rsrc.go cmd/agent/app.manifest cmd/installer/payload/icon.ico $v "EaseMyPrints Print Agent" "EaseMyPrintsPrintAgent" "EaseMyPrintsPrintAgent.exe" cmd/agent/rsrc_windows_amd64.syso
+          go run scripts/make_rsrc.go cmd/installer/app.manifest cmd/installer/payload/icon.ico $v "EaseMyPrints Print Agent Setup" "EaseMyPrintsPrintAgentSetup" "EaseMyPrints-Print-Agent-Setup.exe" cmd/installer/rsrc_windows_amd64.syso
+
+      - name: Test
+        run: go test ./internal/...
+
+      - name: Build agent
+        shell: pwsh
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          go build -trimpath -ldflags "-s -w -H windowsgui" -o cmd/installer/payload/EaseMyPrintsPrintAgent.exe ./cmd/agent
+          go vet ./cmd/... ./internal/...
+
+      # ---- Sign agent exe (only when SignPath is configured) ----
+      - name: Upload unsigned agent
+        id: upload-agent
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-agent
+          path: cmd/installer/payload/EaseMyPrintsPrintAgent.exe
+
+      - name: Sign agent exe via SignPath
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
+          organization-id: '${{ vars.SIGNPATH_ORGANIZATION_ID }}'
+          project-slug: '${{ vars.SIGNPATH_PROJECT_SLUG }}'
+          signing-policy-slug: '${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}'
+          artifact-configuration-slug: 'agent-exe'
+          github-artifact-id: '${{ steps.upload-agent.outputs.artifact-id }}'
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed-agent
+
+      - name: Use signed agent in installer payload
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        shell: pwsh
+        run: |
+          $signed = Get-ChildItem -Recurse signed-agent -Filter EaseMyPrintsPrintAgent.exe | Select-Object -First 1
+          if (-not $signed) { throw 'Signed agent exe not found' }
+          Copy-Item $signed.FullName cmd/installer/payload/EaseMyPrintsPrintAgent.exe -Force
+
+      # ---- Build installer (embeds agent + SumatraPDF) ----
+      - name: Build installer
+        shell: pwsh
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          go build -trimpath -ldflags "-s -w -H windowsgui" -o dist/EaseMyPrints-Print-Agent-Setup.exe ./cmd/installer
+          Get-FileHash dist/EaseMyPrints-Print-Agent-Setup.exe -Algorithm SHA256
+
+      # ---- Sign installer (only when SignPath is configured) ----
+      - name: Upload unsigned installer
+        id: upload-installer
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-installer
+          path: dist/EaseMyPrints-Print-Agent-Setup.exe
+
+      - name: Sign installer via SignPath
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
+          organization-id: '${{ vars.SIGNPATH_ORGANIZATION_ID }}'
+          project-slug: '${{ vars.SIGNPATH_PROJECT_SLUG }}'
+          signing-policy-slug: '${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}'
+          artifact-configuration-slug: 'installer-exe'
+          github-artifact-id: '${{ steps.upload-installer.outputs.artifact-id }}'
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed-installer
+
+      - name: Collect final installer
+        shell: pwsh
+        run: |
+          if (Test-Path signed-installer) {
+            $signed = Get-ChildItem -Recurse signed-installer -Filter EaseMyPrints-Print-Agent-Setup.exe | Select-Object -First 1
+            if ($signed) { Copy-Item $signed.FullName dist/EaseMyPrints-Print-Agent-Setup.exe -Force }
+          }
+          Get-FileHash dist/EaseMyPrints-Print-Agent-Setup.exe -Algorithm SHA256
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: EaseMyPrints-Print-Agent-Setup-${{ steps.version.outputs.version }}
+          path: dist/EaseMyPrints-Print-Agent-Setup.exe

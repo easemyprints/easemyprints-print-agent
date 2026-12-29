@@ -1,0 +1,15 @@
+# Build output
+/dist/
+.build/
+*.syso
+
+# Agent binary is built by CI into the installer payload; never commit it.
+cmd/installer/payload/EaseMyPrintsPrintAgent.exe
+
+# Local state / secrets — never commit
+token.bin
+journal.json
+config.json
+.env
+*.pfx
+*.p12
